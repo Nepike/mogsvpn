@@ -1,0 +1,42 @@
+# --- Секреты: никогда не коммитить ---
+proxy.txt
+*proxy*.txt
+*access*.json
+.env
+.env.*
+*.env
+!.env.example
+*.pem
+*.key
+*.p12
+id_rsa*
+id_ed25519*
+*.sqlite3
+*.db
+*diagnostic*.txt
+
+# --- Артефакты сборки (пересобираются: python build_bundle.py) ---
+*.tar.gz
+*.tar.gz.sha256
+dist/
+
+# --- Локальные данные тестов и предпросмотра ---
+.qa/
+render/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# --- Редакторы и ОС ---
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Локальные настройки Claude Code ---
+.claude/settings.local.json

@@ -1,0 +1,7 @@
+# Скрипты запускаются на Linux: в репозитории и в рабочей копии только LF
+# (PowerShell тоже нормально читает LF).
+* text=auto eol=lf
+
+*.tar.gz binary
+*.png binary
+*.jpg binary

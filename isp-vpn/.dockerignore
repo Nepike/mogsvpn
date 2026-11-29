@@ -1,0 +1,8 @@
+__pycache__
+**/__pycache__
+.qa/*
+!.qa/sing-box
+!.qa/xray
+*.tar.gz
+proxy.txt
+*access*.json
