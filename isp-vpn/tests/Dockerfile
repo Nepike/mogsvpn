@@ -8,9 +8,9 @@ ENV XRAY_LOCATION_ASSET=/usr/local/share/xray
 COPY .qa/sing-box /usr/local/bin/isp-sing-box
 COPY .qa/xray /opt/isp-xray
 RUN chmod 755 /usr/local/bin/isp-sing-box /opt/isp-xray/xray /opt/isp-xray/xray-core && mkdir -p /etc/isp-vpn /etc/letsencrypt/live/isp-vpn /var/log/nginx /var/lib/isp-vpn-acme \
- && openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj /CN=cloudflare-dns.com -addext subjectAltName=DNS:cloudflare-dns.com -keyout /etc/letsencrypt/live/isp-vpn/privkey.pem -out /etc/letsencrypt/live/isp-vpn/fullchain.pem \
+ && openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=cloudflare-dns.com -addext subjectAltName=DNS:cloudflare-dns.com -keyout /etc/letsencrypt/live/isp-vpn/privkey.pem -out /etc/letsencrypt/live/isp-vpn/fullchain.pem \
  && cp /etc/letsencrypt/live/isp-vpn/fullchain.pem /usr/local/share/ca-certificates/isp-qa.crt && update-ca-certificates
 WORKDIR /src
-COPY isp_vpn.py management.py monitor.py /src/
+COPY isp_vpn.py management.py monitor.py proxies.py /src/
 COPY tests /src/tests
 CMD ["sleep", "infinity"]

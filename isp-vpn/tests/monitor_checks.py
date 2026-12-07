@@ -1,5 +1,6 @@
 """Alert state machine, delivery retries and the Telegram firewall exception."""
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -82,6 +83,33 @@ class Delivery(unittest.TestCase):
         with patch.object(monitor, 'run_checks') as checks:
             monitor.monitor(vpn, SimpleNamespace(print=False))
         checks.assert_not_called()
+
+
+class Exits(unittest.TestCase):
+    def test_every_exit_is_checked_with_its_own_name(self):
+        config = vpn.normalize({'domain': DOMAIN, 'uid': 999, 'ssh_ports': [22], 'default': 'main',
+                                'client_udp': {'enabled': True, 'quic': False},
+                                'exits': {'main': {'proxy': {}, 'expected_exit': '203.0.113.7',
+                                                   'udp_relays': ['198.51.100.10']},
+                                          'de': {'proxy': {}, 'expected_exit': '192.0.2.99'}}})
+        for name in ('main', 'de'):
+            vpn.assign_ports(config, name)
+        self.assertEqual([name for name, _ in monitor.exit_checks(vpn, config)], ['egress', 'udp', 'egress:de'])
+        self.assertEqual(vpn.exit_proxies(config, 'de'), ['socks5h://127.0.0.1:%s' % config['exits']['de']['socks']])
+        self.assertEqual(vpn.exit_proxies(config, 'main')[:2], ['socks5h://127.0.0.1:10808', None])
+        self.assertEqual(monitor.label('egress:de'), 'Выход через ISP, выход «de»')
+        self.assertEqual(monitor.label('udp:de'), 'UDP через ISP, выход «de»')
+        self.assertEqual(monitor.label('egress'), 'Выход через ISP')
+
+    def test_wrong_exit_ip_is_reported(self):
+        config = vpn.normalize({'domain': DOMAIN, 'uid': 999, 'ssh_ports': [22], 'default': 'main',
+                                'exits': {'main': {'proxy': {}, 'expected_exit': '203.0.113.7'},
+                                          'de': {'proxy': {}, 'expected_exit': '192.0.2.99', 'port': 2083,
+                                                 'socks': 11002}}})
+        answer = subprocess.CompletedProcess([], 0, b'203.0.113.7', b'')
+        with patch.object(vpn, 'call', return_value=answer):
+            self.assertIsNone(monitor.check_egress(vpn, config, 'main'))
+            self.assertEqual(monitor.check_egress(vpn, config, 'de'), 'внешний IP 203.0.113.7 вместо 192.0.2.99')
 
 
 class Network(unittest.TestCase):

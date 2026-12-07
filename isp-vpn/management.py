@@ -1,5 +1,4 @@
 """Operational commands for the installed ISP VPN."""
-import copy
 import getpass
 import ipaddress
 import json
@@ -32,15 +31,6 @@ def add_commands(commands):
     users.add_argument('username')
     users.add_argument('--days', type=int, default=0)
     users.add_argument('--gb', type=int, default=0)
-    proxy = commands.add_parser('proxy', help='Change or restore the ISP endpoint')
-    proxy.add_argument('action', choices=['set', 'undo'])
-    proxy.add_argument('--file', help='File containing login:password@IPv4:port')
-    udp = commands.add_parser('udp', help='UDP for VPN clients through the ISP proxy')
-    udp.add_argument('action', choices=['test', 'status', 'enable', 'disable'],
-                     help='test: check the ISP relay without changes; enable/disable: switch with verification')
-    udp.add_argument('--allow-quic', action='store_true',
-                     help='also relay QUIC (UDP/443); blocked by default so browsers use steadier TCP')
-    commands.add_parser('udp-test', help='same as: udp test')
 
 
 def login(vpn):
@@ -137,12 +127,13 @@ with GetDB() as db:
     access, token = login(vpn)
     path = '/api/user/' + urllib.parse.quote(args.username)
     if args.action == 'add':
+        # Every VLESS inbound: port 443 and all ISP exits (later exits are added automatically).
         user = vpn.api('POST', '/api/user', {
             'username': args.username, 'status': 'active',
             'expire': int(time.time()) + args.days * 86400 if args.days else 0,
             'data_limit': args.gb * 1024**3,
             'proxies': {'vless': {'flow': 'xtls-rprx-vision'}},
-            'inbounds': {'vless': ['vless']}
+            'inbounds': {'vless': vpn.vless_inbounds(token)}
         }, token=token)
     elif args.action in ('disable', 'enable'):
         user = vpn.api('PUT', path, {'status': 'disabled' if args.action == 'disable' else 'active'}, token=token)
@@ -158,18 +149,36 @@ with GetDB() as db:
                        ('username', 'status', 'expire', 'data_limit', 'subscription_url')}, indent=2))
 
 
+def migrate_exits(vpn, runtime):
+    """Older single-proxy installs: the proxy becomes exit "main" with its own VLESS port."""
+    busy = vpn.listening_ports()
+    for name in vpn.exit_names(runtime):
+        item = runtime['exits'][name]
+        if 'country' not in item:
+            item['country'] = vpn.lookup_country(item['proxy'], int(runtime['uid']))
+        if not item.get('label'):
+            item['label'] = vpn.default_label(runtime, name, item['country'])
+        vpn.assign_ports(runtime, name, busy=busy)
+    return runtime
+
+
 def upgrade(vpn, args=None):
     """Re-render configs from this release, switch Marzban's Xray core, verify, or restore."""
     pinned = getattr(args, 'xray', 'pinned') == 'pinned'
     info = vpn.load(vpn.MANIFEST)
     if info.get('status') != 'committed':
         raise vpn.Failure('Commit the installation before upgrading')
-    runtime = vpn.load(vpn.RUNTIME)
+    journal = vpn.STATE / 'proxy-change.json'
+    if journal.exists() and vpn.load(journal).get('status') == 'pending':
+        raise vpn.Failure('An interrupted ISP change exists. Run isp-vpn proxy undo first')
     access, token = login(vpn)
-    files = {'xray.json': vpn.DATA / 'xray_config.json', 'compose.json': vpn.BASE / 'compose.json',
+    files = {'runtime.json': vpn.RUNTIME, 'sing-box.json': vpn.CONF / 'sing-box.json',
+             'xray.json': vpn.DATA / 'xray_config.json', 'compose.json': vpn.BASE / 'compose.json',
              'nginx.conf': vpn.CONF / 'nginx.conf'}
     originals = {name: path.read_bytes() for name, path in files.items()}
     modes = {name: stat.S_IMODE(path.stat().st_mode) for name, path in files.items()}
+    group = pwd.getpwnam(vpn.USER).pw_gid
+    owners = {'sing-box.json': group}
     old_hosts = vpn.api('GET', '/api/hosts', token=token)
     stamp = time.strftime('%Y%m%dT%H%M%S') + '-' + secrets.token_hex(3)
     backup = vpn.STATE / ('before-upgrade-' + stamp)
@@ -179,21 +188,32 @@ def upgrade(vpn, args=None):
     vpn.dump(backup / 'hosts.json', old_hosts)
 
     # Prepare and validate everything before the running service is touched.
+    runtime = migrate_exits(vpn, vpn.normalize(json.loads(originals['runtime.json'])))
+    vpn.adopt_labels(runtime, old_hosts)   # exit names edited in the panel stay
+    default = vpn.default_exit(runtime)
     core = None
     if pinned:
         vpn.log('Downloading and checking the pinned Xray core %s.' % vpn.XRAY_VERSION)
-        core = vpn.download_xray(runtime['proxy'], runtime['uid'])
+        core = vpn.download_xray(default['proxy'], runtime['uid'])
     else:
         vpn.log('Using the Xray core bundled in the Marzban image.')
     config = json.loads(originals['xray.json'])
-    inbound = next(x for x in config['inbounds'] if x.get('protocol') == 'vless' and x.get('port') == 443)
-    reality = inbound['streamSettings']['realitySettings']
+    reality = vpn.base_inbound(config)['streamSettings']['realitySettings']
     reality['serverNames'] = [runtime['domain'], vpn.REALITY_SNI]
+    config = vpn.apply_exits(config, runtime)
     compose = vpn.use_xray(json.loads(originals['compose.json']), core)
     vpn.test_xray(compose['services']['marzban']['image'], core, config)
-    hosts = copy.deepcopy(old_hosts)
-    hosts['vless'] = vpn.subscription_hosts(runtime['domain'])
+    gateway = vpn.gateway_config(runtime)
+    candidate = vpn.CONF / 'sing-box-next.json'
+    vpn.dump(candidate, gateway, mode=0o640, gid=group)
     try:
+        vpn.call(['/usr/local/bin/isp-sing-box', 'check', '-c', str(candidate)])
+    finally:
+        candidate.unlink(missing_ok=True)
+    vpn.firewall_apply(check_only=True, config=runtime)
+    try:
+        vpn.save_runtime(runtime, mode=modes['runtime.json'])
+        vpn.dump(files['sing-box.json'], gateway, mode=0o640, gid=group)
         vpn.dump(files['xray.json'], config, mode=modes['xray.json'])
         vpn.write(files['compose.json'], json.dumps(compose, indent=2), modes['compose.json'])
         vpn.call(['docker', 'compose', '-f', str(files['compose.json']), 'config', '--quiet'])
@@ -201,21 +221,26 @@ def upgrade(vpn, args=None):
         vpn.call(['nginx', '-t', '-c', str(files['nginx.conf'])])
         vpn.install_units()
         vpn.firewall_apply()
-        vpn.log('Restarting the web frontend and Marzban; VPN sessions reconnect in a few seconds.')
+        vpn.log('Restarting the gateway, web frontend and Marzban; VPN sessions reconnect in a few seconds.')
+        vpn.systemd('restart', 'isp-vpn-egress')
         vpn.systemd('restart', 'isp-vpn-web')
         vpn.systemd('restart', 'isp-vpn-marzban')
         access, token = wait_login(vpn)
-        vpn.api('PUT', '/api/hosts', hosts, token=token)
-        user = vpn.api('GET', '/api/user/' + urllib.parse.quote(access['vpn_user']), token=token)
-        vpn.verify(runtime, user=user, key=reality['privateKey'], short_id=reality['shortIds'][0])
+        vpn.sync_hosts(token, runtime, current=old_hosts)
+        user = vpn.ensure_user_exits(token, access['vpn_user'], runtime)
+        # A dead non-default exit does not block the upgrade (fail-closed); a wrong IP always does.
+        vpn.verify(runtime, user=user, key=reality['privateKey'], short_id=reality['shortIds'][0],
+                   required={runtime['default']})
     except BaseException:
         vpn.log('Upgrade failed; restoring the previous configuration.')
         for name, path in files.items():
-            vpn.write(path, originals[name], modes[name])
+            vpn.write(path, originals[name], modes[name], gid=owners.get(name))
+        vpn.firewall_apply()
+        vpn.systemd('restart', 'isp-vpn-egress', check=False)
         vpn.systemd('restart', 'isp-vpn-web', check=False)
         vpn.systemd('restart', 'isp-vpn-marzban')
         access, token = wait_login(vpn)
-        vpn.api('PUT', '/api/hosts', old_hosts, token=token)
+        vpn.restore_hosts(token, old_hosts)
         raise
     # Publish the same validated source as the persistent CLI.
     vpn.install_control()
@@ -223,16 +248,12 @@ def upgrade(vpn, args=None):
         vpn.remove_old_xray()
     vpn.log('Upgraded: %s Xray core, one Microsoft SNI profile, nginx logs in journald.'
             % (vpn.XRAY_VERSION if pinned else 'bundled'))
+    for name in vpn.exit_names(runtime):
+        item = runtime['exits'][name]
+        vpn.log('ISP exit "%s": profile "%s" on VLESS port %s, exit IP %s%s.' % (
+            name, vpn.exit_label(runtime, name), item['port'], item['expected_exit'],
+            ' (also port 443)' if name == runtime['default'] else ''))
     vpn.log('Saved previous configuration: ' + str(backup))
-
-
-def restore_proxy(vpn, journal):
-    old = journal['old_runtime']
-    group = pwd.getpwnam(vpn.USER).pw_gid
-    vpn.dump(vpn.RUNTIME, old)
-    vpn.dump(vpn.CONF / 'sing-box.json', vpn.gateway_config(old), mode=0o640, gid=group)
-    vpn.firewall_apply()
-    vpn.systemd('restart', 'isp-vpn-egress')
 
 
 def remove_tagged_rule(vpn, tag):
@@ -243,75 +264,6 @@ def remove_tagged_rule(vpn, tag):
             if handle:
                 vpn.call(['nft', 'delete', 'rule', 'inet', 'isp_vpn_guard', 'output',
                           'handle', handle.group(1)], check=False)
-
-
-def proxy_command(vpn, args):
-    journal_path = vpn.STATE / 'proxy-change.json'
-    if args.action == 'undo':
-        journal = vpn.load(journal_path)
-        restore_proxy(vpn, journal)
-        journal['status'] = 'undone'
-        vpn.dump(journal_path, journal)
-        vpn.log('Restored the previous ISP configuration. Run isp-vpn check.')
-        return
-    if not args.file:
-        raise vpn.Failure('Use proxy set --file /path/to/proxy.txt')
-    if journal_path.exists() and vpn.load(journal_path).get('status') == 'pending':
-        raise vpn.Failure('An interrupted proxy change exists. Run isp-vpn proxy undo first')
-    old = vpn.load(vpn.RUNTIME)
-    proxy = vpn.parse_proxy(args.file)
-    tag = 'isp-vpn-probe-' + secrets.token_hex(8)
-    # Probe only the new ISP endpoint, with the same unprivileged gateway UID.
-    rule = (f'insert rule inet isp_vpn_guard output meta skuid {int(old["uid"])} '
-            f'ip daddr {proxy["host"]} tcp dport {int(proxy["port"])} accept comment "{tag}"\n')
-    vpn.call(['nft', '-f', '-'], input=rule.encode())
-    journal = None
-    try:
-        expected = vpn.probe(proxy, uid=old['uid'])['exit_ip']
-        new = copy.deepcopy(old)
-        new.update(proxy=proxy, expected_exit=expected)
-        if (old.get('udp') or {}).get('enabled'):
-            # Keep client UDP working: the new proxy must relay UDP, and its relay gets the firewall rule.
-            try:
-                probe = udp_probe(vpn, proxy, int(old['uid']))
-            except vpn.Failure as error:
-                raise vpn.Failure('%s. Disable UDP first (isp-vpn udp disable) or pick a proxy with UDP'
-                                  % error) from None
-            new['udp'] = dict(old['udp'], relays=sorted({probe['relay'], proxy['host']}))
-        group = pwd.getpwnam(vpn.USER).pw_gid
-        candidate = vpn.CONF / 'sing-box-next.json'
-        vpn.dump(candidate, vpn.gateway_config(new), mode=0o640, gid=group)
-        try:
-            vpn.call(['/usr/local/bin/isp-sing-box', 'check', '-c', str(candidate)])
-        finally:
-            candidate.unlink(missing_ok=True)
-        journal = {'status': 'pending', 'old_runtime': old}
-        vpn.dump(journal_path, journal)
-        vpn.dump(vpn.RUNTIME, new)
-        vpn.dump(vpn.CONF / 'sing-box.json', vpn.gateway_config(new), mode=0o640, gid=group)
-        vpn.firewall_apply()
-        vpn.systemd('restart', 'isp-vpn-egress')
-        for attempt in range(5):
-            try:
-                if vpn.curl_ip() == expected and vpn.curl_ip('socks5h://127.0.0.1:10808') == expected:
-                    break
-            except Exception:
-                pass
-            if attempt == 4:
-                raise vpn.Failure('The new gateway did not pass its egress checks')
-            time.sleep(1)
-        journal['status'] = 'committed'
-        vpn.dump(journal_path, journal)
-        vpn.log('ISP updated. VPN subscriptions and user identities remain valid.')
-    except BaseException:
-        if journal:
-            restore_proxy(vpn, journal)
-            journal['status'] = 'failed-restored'
-            vpn.dump(journal_path, journal)
-        raise
-    finally:
-        # After a full ruleset replacement the temporary rule no longer exists.
-        remove_tagged_rule(vpn, tag)
 
 
 # --- UDP diagnostics -------------------------------------------------------------
@@ -404,7 +356,7 @@ def socks_udp_associate(vpn, control):
     return ip, struct.unpack('!H', vpn.recv_exact(control, 2))[0]
 
 
-def udp_probe(vpn, proxy, uid):
+def udp_probe(vpn, proxy, uid, expected=None):
     """Check an ISP proxy's UDP relay as the gateway UID with DNS and STUN.
 
     Only a temporary firewall rule for that relay is added, and it is always removed."""
@@ -440,8 +392,8 @@ def udp_probe(vpn, proxy, uid):
         vpn.log('DNS over UDP (1.1.1.1:53): ' + ('OK, %s ms' % dns_ms if dns_ok else 'no reply'))
         server, mapped, stun_ms = stun_via(datagram, relay)
         if mapped:
-            expected = vpn.load(vpn.RUNTIME).get('expected_exit') if vpn.RUNTIME.exists() else None
-            same = ' (same as the TCP exit)' if mapped == expected else ' (TCP exit is %s)' % expected
+            same = '' if not expected else (' (same as the TCP exit)' if mapped == expected
+                                            else ' (TCP exit is %s)' % expected)
             vpn.log('STUN %s:%s: OK, %s ms, public UDP address %s%s' % (server[0], server[1], stun_ms, mapped, same))
         else:
             vpn.log('STUN: no reply')
@@ -476,80 +428,6 @@ def local_udp_check(vpn, port=10808, servers=STUN_SERVERS):
         control.close()
 
 
-def udp_set(vpn, enabled, quic=False):
-    """Turn client UDP on or off in firewall, sing-box and Xray together; verify or restore."""
-    if vpn.load(vpn.MANIFEST).get('status') != 'committed':
-        raise vpn.Failure('Commit the installation first')
-    runtime = vpn.load(vpn.RUNTIME)
-    udp = {'enabled': False}
-    if enabled:
-        probe = udp_probe(vpn, runtime['proxy'], int(runtime['uid']))
-        udp = {'enabled': True, 'quic': bool(quic), 'relays': sorted({probe['relay'], runtime['proxy']['host']})}
-    new = copy.deepcopy(runtime)
-    new['udp'] = udp
-    files = {'runtime': vpn.RUNTIME, 'gateway': vpn.CONF / 'sing-box.json', 'xray': vpn.DATA / 'xray_config.json'}
-    originals = {name: path.read_bytes() for name, path in files.items()}
-    modes = {name: stat.S_IMODE(path.stat().st_mode) for name, path in files.items()}
-    group = pwd.getpwnam(vpn.USER).pw_gid
-
-    # Validate both cores' configs before anything is applied.
-    xray = vpn.apply_udp_routing(json.loads(originals['xray']), udp)
-    compose = vpn.load(vpn.BASE / 'compose.json')
-    vpn.test_xray(compose['services']['marzban']['image'], vpn.compose_xray_dir(compose), xray)
-    candidate = vpn.CONF / 'sing-box-next.json'
-    vpn.dump(candidate, vpn.gateway_config(new), mode=0o640, gid=group)
-    try:
-        vpn.call(['/usr/local/bin/isp-sing-box', 'check', '-c', str(candidate)])
-    finally:
-        candidate.unlink(missing_ok=True)
-    inbound = next(x for x in xray['inbounds'] if x.get('protocol') == 'vless' and x.get('port') == 443)
-    reality = inbound['streamSettings']['realitySettings']
-    login(vpn)
-    try:
-        vpn.dump(vpn.RUNTIME, new, mode=modes['runtime'])
-        vpn.dump(files['gateway'], vpn.gateway_config(new), mode=0o640, gid=group)
-        vpn.firewall_apply()
-        vpn.dump(files['xray'], xray, mode=modes['xray'])
-        vpn.log('Restarting the gateway and Marzban; VPN sessions reconnect in a few seconds.')
-        vpn.systemd('restart', 'isp-vpn-egress')
-        vpn.systemd('restart', 'isp-vpn-marzban')
-        access, token = wait_login(vpn)
-        user = vpn.api('GET', '/api/user/' + urllib.parse.quote(access['vpn_user']), token=token)
-        vpn.verify(new, user=user, key=reality['privateKey'], short_id=reality['shortIds'][0])
-    except BaseException:
-        vpn.log('UDP change failed; restoring the previous configuration.')
-        for name, path in files.items():
-            vpn.write(path, originals[name], modes[name], gid=group if name == 'gateway' else None)
-        vpn.firewall_apply()
-        vpn.systemd('restart', 'isp-vpn-egress')
-        vpn.systemd('restart', 'isp-vpn-marzban')
-        raise
-    if enabled:
-        vpn.log('UDP is enabled for VPN clients through the ISP; QUIC (UDP/443) is %s.'
-                % ('allowed' if quic else 'blocked, browsers use TCP'))
-    else:
-        vpn.log('UDP is disabled: VPN clients have TCP and DNS only.')
-
-
-def udp_command(vpn, args):
-    action = 'test' if args.command == 'udp-test' else args.action
-    runtime = vpn.load(vpn.RUNTIME)
-    udp = runtime.get('udp') or {}
-    if action == 'test':
-        udp_probe(vpn, runtime['proxy'], int(runtime['uid']))
-        vpn.log('RESULT: the ISP proxy relays UDP. Nothing was changed; UDP for VPN clients is %s.'
-                % ('enabled' if udp.get('enabled') else 'disabled'))
-    elif action == 'status':
-        if not udp.get('enabled'):
-            vpn.log('UDP for VPN clients: disabled (DNS only). Enable: sudo isp-vpn udp enable')
-            return
-        vpn.log('UDP for VPN clients: enabled; QUIC (UDP/443): %s; ISP UDP relay: %s'
-                % ('allowed' if udp.get('quic') else 'blocked', ', '.join(udp['relays'])))
-        vpn.log('Public UDP address through the gateway: ' + local_udp_check(vpn))
-    else:
-        udp_set(vpn, action == 'enable', args.allow_quic)
-
-
 def dispatch(vpn, args):
     if args.command == 'upgrade':
         upgrade(vpn, args)
@@ -557,7 +435,3 @@ def dispatch(vpn, args):
         admin_set(vpn, args)
     elif args.command == 'user':
         user_command(vpn, args)
-    elif args.command == 'proxy':
-        proxy_command(vpn, args)
-    elif args.command in ('udp', 'udp-test'):
-        udp_command(vpn, args)

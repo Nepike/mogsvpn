@@ -11,6 +11,7 @@ network = 'isp-vpn-qa-' + suffix
 peer = network + '-peer'
 client = network + '-client'
 marzban = network + '-marzban'
+vpn_modules = ('isp_vpn.py', 'management.py', 'monitor.py', 'proxies.py')
 
 
 def docker(*args, check=True, timeout=180):
@@ -26,7 +27,7 @@ try:
     docker('cp', ROOT / 'tests' / 'peer.py', peer + ':/src/tests/peer.py')
     docker('exec', '-d', peer, 'sh', '-c', 'exec python3 /src/tests/peer.py >/tmp/peer.log 2>&1')
     docker('run', '-d', '--name', client, '--network', network, '--cap-add', 'NET_ADMIN', 'isp-vpn-qa:local')
-    for name in ('isp_vpn.py', 'management.py', 'monitor.py'):
+    for name in vpn_modules:
         docker('cp', ROOT / name, client + ':/src/' + name)
     docker('cp', ROOT / 'tests' / 'linux_checks.py', client + ':/src/tests/linux_checks.py')
     ip = docker('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', peer)
@@ -50,7 +51,7 @@ try:
            '-e', 'XRAY_SUBSCRIPTION_URL_PREFIX=https://vpn.example.com',
            vpn.MARZBAN_IMAGE)
     docker('cp', fixture, marzban + ':/tmp/isp-test.json')
-    for name in ('isp_vpn.py', 'management.py', 'monitor.py'):
+    for name in vpn_modules:
         docker('cp', ROOT / name, marzban + ':/tmp/' + name)
     docker('cp', ROOT / 'tests' / 'marzban_check.py', marzban + ':/tmp/marzban_check.py')
     docker('start', marzban)

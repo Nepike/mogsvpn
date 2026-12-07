@@ -5,6 +5,7 @@ API networks (see TELEGRAM_NETS in isp_vpn.py). Everything else still goes throu
 so an alert can be delivered exactly when the ISP proxy is down. No DNS is needed at alert
 time: Bot API addresses are resolved during setup and a known address is kept as fallback.
 """
+import concurrent.futures
 import getpass
 import http.client
 import ipaddress
@@ -209,9 +210,10 @@ def last_line(result):
     return lines[-1][:200] if lines else 'exit %s' % result.returncode
 
 
-def check_egress(vpn, config):
-    expected = config['expected_exit']
-    for proxy in (None, 'socks5h://127.0.0.1:10808'):
+def check_egress(vpn, config, name):
+    """The exit answers through every local path that must use it, always with its own IP."""
+    expected = config['exits'][name]['expected_exit']
+    for proxy in vpn.exit_proxies(config, name):
         args = ['curl', '-q', '-4', '--noproxy', 'localhost' if proxy else '*', '--connect-timeout', '5',
                 '--max-time', '20', '--fail', '--silent', '--show-error']
         result = vpn.call(args + (['--proxy', proxy] if proxy else []) + ['https://api.ipify.org'],
@@ -222,6 +224,20 @@ def check_egress(vpn, config):
         if seen != expected:
             return 'внешний IP %s вместо %s' % (seen[:64], expected)
     return None
+
+
+def exit_checks(vpn, config):
+    """(check name, function) per exit: the default exit keeps the historical names egress/udp."""
+    import management
+    checks = []
+    for name in vpn.exit_names(config):
+        suffix = '' if name == config['default'] else ':' + name
+        checks.append(('egress' + suffix, lambda name=name: check_egress(vpn, config, name)))
+        if vpn.exit_udp(config, name):
+            port = vpn.DEFAULT_SOCKS if name == config['default'] else config['exits'][name]['socks']
+            checks.append(('udp' + suffix,
+                           lambda port=port: management.local_udp_check(vpn, port=port) and None))
+    return checks
 
 
 def check_https(vpn, domain, path, label):
@@ -256,35 +272,39 @@ def units(vpn):
 
 
 def run_checks(vpn):
-    config = vpn.load(vpn.RUNTIME)
-    results = {}
-
-    def check(name, function):
-        try:
-            results[name] = function()
-        except Exception as error:
-            results[name] = str(error)[:200] if isinstance(error, vpn.Failure) else type(error).__name__
-
-    for unit in units(vpn):
-        check('unit:' + unit, lambda unit=unit: None if vpn.is_active(unit) else 'не запущена')
-    check('firewall', lambda: None if all(
+    config = vpn.load_runtime()
+    checks = [('unit:' + unit, lambda unit=unit: None if vpn.is_active(unit) else 'не запущена')
+              for unit in units(vpn)]
+    checks.append(('firewall', lambda: None if all(
         vpn.call(['nft', 'list', 'table', family, table], check=False).returncode == 0
-        for family, table in (('inet', 'isp_vpn_guard'), ('ip', 'isp_vpn_redirect'))) else 'правила не загружены')
-    check('egress', lambda: check_egress(vpn, config))
-    if (config.get('udp') or {}).get('enabled'):
-        import management
-        check('udp', lambda: management.local_udp_check(vpn) and None)
-    check('https', lambda: check_https(vpn, config['domain'], '/dashboard/', '/dashboard/'))
+        for family, table in (('inet', 'isp_vpn_guard'), ('ip', 'isp_vpn_redirect'))) else 'правила не загружены'))
+    checks += exit_checks(vpn, config)
+    checks.append(('https', lambda: check_https(vpn, config['domain'], '/dashboard/', '/dashboard/')))
     if vpn.ACCESS.exists():
         path = urllib.parse.urlsplit(vpn.load(vpn.ACCESS)['subscription']).path
-        check('subscription', lambda: check_https(vpn, config['domain'], path, 'Подписка'))
-    check('certificate', lambda: check_certificate(vpn))
-    check('disk', check_disk)
-    return results
+        checks.append(('subscription', lambda: check_https(vpn, config['domain'], path, 'Подписка')))
+    checks.append(('certificate', lambda: check_certificate(vpn)))
+    checks.append(('disk', check_disk))
+
+    def check(function):
+        try:
+            return function()
+        except Exception as error:
+            return str(error)[:200] if isinstance(error, vpn.Failure) else type(error).__name__
+
+    # In parallel: several unreachable proxies must not push a run past the unit's time limit.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [(name, pool.submit(check, function)) for name, function in checks]
+        return {name: future.result() for name, future in futures}
 
 
 def label(name):
-    return 'Служба ' + name[5:] if name.startswith('unit:') else LABELS.get(name, name)
+    if name.startswith('unit:'):
+        return 'Служба ' + name[5:]
+    base, _, exit_name = name.partition(':')
+    if exit_name and base in ('egress', 'udp'):
+        return '%s, выход «%s»' % (LABELS[base], exit_name)
+    return LABELS.get(name, name)
 
 
 def duration(seconds):
