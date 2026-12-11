@@ -613,11 +613,27 @@ def firewall_config(config):
         rule = 'meta skuid %d ip daddr { %s } tcp dport 443' % (int(config['notify_uid']), nets)
         notify_allow = '\n  ' + rule + ' accept comment "Telegram alerts while the ISP is down"'
         notify_return = '\n  ' + rule + ' return'
+    ts_input = ts_output = ''
+    ts_interface = Path('/etc/isp-vpn/workspace-udp-interface')
+    if ts_interface.exists():
+        import pwd
+        import re
+        interface = ts_interface.read_text().strip()
+        if not re.fullmatch(r'[a-zA-Z0-9_.-]{1,15}', interface):
+            raise ValueError('Invalid workspace UDP interface')
+        ts_uid = pwd.getpwnam('workspace-ts').pw_uid
+        if ts_uid == 0:
+            raise ValueError('workspace-ts must be unprivileged')
+        socket_match = 'socket cgroupv2 level 1 "workspacets.slice"'
+        ts_input = (f'\n  iifname "{interface}" meta nfproto ipv4 udp dport 41641 '
+                    f'{socket_match} counter accept comment "Workspace Tailscale"')
+        ts_output = (f'\n  oifname "{interface}" meta nfproto ipv4 udp sport 41641 '
+                     f'meta skuid {ts_uid} {socket_match} counter accept comment "Workspace Tailscale"')
     return f'''table inet isp_vpn_guard {{
  chain input {{
   type filter hook input priority 50; policy drop;
   ct state invalid drop
-  iifname "lo" accept
+  iifname "lo" accept{ts_input}
   ct state established,related accept
   tcp dport {{ {public} }} accept
   iifname "docker*" tcp dport {{ 12345, 1054 }} accept
@@ -630,7 +646,7 @@ def firewall_config(config):
  chain output {{
   type filter hook output priority 50; policy drop;
   ct state invalid drop
-  oifname "lo" accept
+  oifname "lo" accept{ts_output}
   ip daddr 127.0.0.1 tcp dport {{ 12345, 1053 }} accept comment "OUTPUT DNAT is rerouted after this hook"
   ip daddr 127.0.0.1 udp dport 1053 accept
   oifname "docker*" ct direction reply ct status dnat tcp sport {{ 12345, 1054 }} accept

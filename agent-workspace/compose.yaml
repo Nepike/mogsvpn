@@ -1,0 +1,41 @@
+name: mogsvpn-workspace
+
+services:
+  firefox:
+    image: ${FIREFOX_IMAGE:-jlesage/firefox@sha256:c1f2a060722946329871aa2811bd0a56a97de3d5ea149089dd5a823f0800ce65}
+    restart: unless-stopped
+    shm_size: 512m
+    environment:
+      USER_ID: "${WORKSPACE_UID:-1000}"
+      GROUP_ID: "${WORKSPACE_GID:-1000}"
+      TZ: "${BROWSER_TZ:-Etc/UTC}"
+      DISPLAY_WIDTH: "1440"
+      DISPLAY_HEIGHT: "900"
+      KEEP_APP_RUNNING: "1"
+      WEB_AUTHENTICATION: "1"
+      WEB_AUTHENTICATION_ALLOW_INSECURE: "1"
+      WEB_LOCALHOST_ONLY: "1"
+      VNC_LISTENING_PORT: "-1"
+    volumes:
+      - ${WORKSPACE_DATA:-${HOME}/.local/share/mogsvpn-workspace}/firefox/profile:/config
+      - ${WORKSPACE_DATA:-${HOME}/.local/share/mogsvpn-workspace}/firefox/run:/run/ssh-firefox
+      - ./nginx-ssh-socket.sh:/etc/cont-init.d/50-nginx-ssh-socket.sh:ro
+
+  syncthing:
+    image: syncthing/syncthing:2.2.0
+    hostname: vps-claude-work
+    restart: unless-stopped
+    command: ["serve", "--no-browser"]
+    environment:
+      PUID: "${WORKSPACE_UID:-1000}"
+      PGID: "${WORKSPACE_GID:-1000}"
+      STGUIADDRESS: "unix:///var/syncthing/gui.sock"
+      STNODEFAULTFOLDER: "true"
+    volumes:
+      - ${WORKSPACE_DATA:-${HOME}/.local/share/mogsvpn-workspace}/syncthing:/var/syncthing
+      - ${WORKSPACE_PROJECTS:-${HOME}/claude-work}:/projects
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "2", "--unix-socket", "/var/syncthing/gui.sock", "http://localhost/rest/noauth/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
