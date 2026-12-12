@@ -5,7 +5,11 @@ set -euo pipefail
 iface=$(ip -4 route show default | awk 'NR==1 {print $5}')
 [[ -n $iface ]]
 echo "Boot ID: $(cat /proc/sys/kernel/random/boot_id)"
-systemctl is-active isp-vpn-guard workspace-tailscaled workspace-firefox.socket workspace-sync.socket
+for unit in isp-vpn-guard workspace-tailscaled workspace-firefox.socket workspace-sync.socket; do
+    systemctl is-active --quiet "$unit" || { echo "Inactive: $unit" >&2; exit 1; }
+done
+expected=$(python3 -c 'import json; c=json.load(open("/etc/isp-vpn/runtime.json")); print(c["exits"][c["default"]]["expected_exit"] if "exits" in c else c["expected_exit"])')
+failed=0
 nft list table inet isp_vpn_guard | grep -E 'Workspace Tailscale|No direct Internet egress'
 capture=$(mktemp)
 log=$(mktemp)
@@ -31,12 +35,17 @@ if [[ -n ${1:-} ]]; then
 fi
 ip4=$(curl -4fsS --max-time 15 https://api.ipify.org)
 printf 'Host HTTPS IPv4: %s\n' "$ip4"
+[[ $ip4 == "$expected" ]] || { echo "Expected IPv4: $expected" >&2; failed=1; }
 if ip6=$(curl -6fsS --max-time 8 https://api64.ipify.org); then
+    failed=1
     printf 'Host HTTPS IPv6 path succeeded: %s\n' "$ip6"
 else
     echo 'IPv6 HTTPS probe did not complete'
 fi
 sleep 1
 kill -INT "$pid"; wait "$pid"; pid=''
-tcpdump -nnr "$capture" 2>/dev/null | wc -l | awk '{print "Observed outbound port 53/853 packets:",$1}'
+count=$(tcpdump -nnr - < "$capture" | wc -l)
+echo "Observed outbound port 53/853 packets: $count"
+(( count == 0 )) || failed=1
 cat "$log"
+exit "$failed"

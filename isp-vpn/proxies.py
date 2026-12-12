@@ -156,7 +156,7 @@ def apply_change(vpn, new, required=frozenset(), journal=True, renamed=None, kee
     previous = vpn.normalize(json.loads(originals['runtime']))
     vpn.capture_profile_visibility(previous, old_hosts, previous['default'])
     vpn.capture_profile_visibility(new, old_hosts, previous['default'], renamed, fresh)
-    record = {'status': 'pending', 'old_runtime': previous}
+    record = {'status': 'pending', 'old_runtime': previous, 'old_hosts': old_hosts}
     if journal:
         vpn.dump(journal_path, record)
     try:
@@ -184,14 +184,12 @@ def apply_change(vpn, new, required=frozenset(), journal=True, renamed=None, kee
             vpn.write(path, originals[name], modes[name], gid=group if name == 'gateway' else None)
         vpn.firewall_apply()
         if gateway_changed:
-            vpn.systemd('restart', 'isp-vpn-egress', check=False)
+            vpn.systemd('restart', 'isp-vpn-egress')
         if xray_changed:
-            vpn.systemd('restart', 'isp-vpn-marzban', check=False)
-        try:
-            _, token = management.wait_login(vpn) if xray_changed else (access, token)
-            vpn.restore_hosts(token, old_hosts)
-        except Exception as error:
-            vpn.log('Host Settings were not restored (%s); run: isp-vpn upgrade' % type(error).__name__)
+            vpn.systemd('restart', 'isp-vpn-marzban')
+        _, token = management.wait_login(vpn)
+        vpn.restore_hosts(token, old_hosts)
+        vpn.verify(previous, required={previous['default']})
         if journal:
             record['status'] = 'failed-restored'
             vpn.dump(journal_path, record)
@@ -202,9 +200,16 @@ def apply_change(vpn, new, required=frozenset(), journal=True, renamed=None, kee
     return result
 
 
-def restore_runtime(vpn, old):
-    """Re-render every component from a previous runtime (proxy undo); no verification."""
-    old = vpn.normalize(old)
+def restore_runtime(vpn, old, old_hosts=None):
+    """Restore exit settings while preserving independent runtime changes."""
+    snapshot = vpn.normalize(old)
+    old = vpn.load_runtime()
+    for key in ('exits', 'default', 'client_udp', 'retired_ports'):
+        old[key] = snapshot[key]
+    if 'next_socks' in snapshot:
+        old['next_socks'] = snapshot['next_socks']
+    else:
+        old.pop('next_socks', None)
     group = gateway_group(vpn)
     path = vpn.DATA / 'xray_config.json'
     mode = stat.S_IMODE(path.stat().st_mode)
@@ -212,7 +217,8 @@ def restore_runtime(vpn, old):
     try:
         _, token = management.login(vpn)
         hosts = vpn.api('GET', '/api/hosts', token=token)
-        vpn.adopt_labels(old, hosts)
+        if old_hosts is None:
+            vpn.adopt_labels(old, hosts)
     except Exception:
         hosts = None   # Marzban may be down after an interrupted change: restore anyway.
     vpn.save_runtime(old)
@@ -222,7 +228,11 @@ def restore_runtime(vpn, old):
     vpn.systemd('restart', 'isp-vpn-egress')
     vpn.systemd('restart', 'isp-vpn-marzban')
     _, token = management.wait_login(vpn)
-    vpn.sync_hosts(token, old, current=hosts)
+    if old_hosts is None:
+        vpn.sync_hosts(token, old, current=hosts)
+    else:
+        vpn.restore_hosts(token, old_hosts)
+    vpn.verify(old, required={old["default"]})
 
 
 # --- proxy commands --------------------------------------------------------------
@@ -399,7 +409,7 @@ def proxy_undo(vpn):
     record = vpn.load(journal_path)
     if record.get('status') not in ('pending', 'committed'):
         raise vpn.Failure('Nothing to undo: the last change is "%s"' % record.get('status'))
-    restore_runtime(vpn, record['old_runtime'])
+    restore_runtime(vpn, record['old_runtime'], record.get('old_hosts'))
     record['status'] = 'undone'
     vpn.dump(journal_path, record)
     vpn.log('Restored the ISP exits before the last change. Check: isp-vpn check')

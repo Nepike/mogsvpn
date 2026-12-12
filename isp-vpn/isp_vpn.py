@@ -1629,19 +1629,21 @@ def verify(config, user=None, key=None, short_id=None, destructive_tests=False, 
     exits = {}
     for name in exit_names(config):
         item = config['exits'][name]
-        try:
-            seen = {curl_ip(url) for url in exit_proxies(config, name)}
-        except Failure:
+        reachable = True
+        for url in exit_proxies(config, name):
+            try:
+                seen = curl_ip(url)
+            except Failure:
+                reachable = False
+                continue
+            if seen != item['expected_exit']:
+                raise Failure('ISP exit "%s" shows IP %s instead of the verified %s' % (
+                    name, seen, item['expected_exit']))
+        if not reachable:
             if required is None or name in required:
-                raise Failure('ISP exit "%s" does not answer (%s:%s)' % (
-                    name, item['proxy']['host'], item['proxy']['port'])) from None
-            log('WARNING: ISP exit "%s" does not answer; its clients get no connection.' % name)
-            exits[name] = 'unreachable'
-            continue
-        if seen != {item['expected_exit']}:
-            raise Failure('ISP exit "%s" shows IP %s instead of the verified %s' % (
-                name, ', '.join(sorted(seen)), item['expected_exit']))
-        exits[name] = 'passed'
+                raise Failure('ISP exit "%s" does not answer on every route' % name)
+            log('WARNING: ISP exit "%s" did not answer on every route.' % name)
+        exits[name] = 'passed' if reachable else 'unreachable'
     https_check(config["domain"], "/dashboard/", {200})
     https_check(config["domain"], "/api/system", {401})
     https_check(config["domain"], "/docs", {404})

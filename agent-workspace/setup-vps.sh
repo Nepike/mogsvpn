@@ -84,9 +84,13 @@ if [[ ! -s "$password_db" ]]; then
 fi
 
 sync_config="$sync_state/config/config.xml"
+pending_setup="$sync_state/.setup-pending"
 if [[ ! -s "$sync_config" ]]; then
+    touch "$pending_setup"
     docker compose run --rm --no-deps -T --user "$(id -u):$(id -g)" \
         --entrypoint /bin/syncthing syncthing generate --home /var/syncthing/config </dev/null
+fi
+if [[ -f "$pending_setup" ]]; then
     python3 - "$sync_config" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
@@ -99,14 +103,29 @@ for listen in options.findall("listenAddress"):
     options.remove(listen)
 ET.SubElement(options, "listenAddress").text = "tcp://127.0.0.1:22000"
 for name in ("natEnabled", "localAnnounceEnabled", "globalAnnounceEnabled", "announceLANAddresses", "relaysEnabled"):
-    options.find(name).text = "false"
+    node = options.find(name)
+    if node is None:
+        node = ET.SubElement(options, name)
+    node.text = "false"
 
 pending = path.with_suffix(".xml.next")
 tree.write(pending, encoding="utf-8")
 pending.replace(path)
 PY
+    rm -- "$pending_setup"
 fi
 
+python3 - "$sync_config" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+options = ET.parse(sys.argv[1]).find("options")
+switches = ("natEnabled", "localAnnounceEnabled", "globalAnnounceEnabled", "relaysEnabled", "announceLANAddresses")
+if options is None or [e.text for e in options.findall("listenAddress")] != ["tcp://127.0.0.1:22000"] or any(
+    options.findtext(name) != "false" for name in switches
+):
+    sys.exit("Review existing Syncthing listenAddress, discovery, NAT and relay settings before starting.")
+PY
 docker compose up -d
 docker compose ps
 printf 'Firefox socket: %s/web.sock\n' "$firefox_run"

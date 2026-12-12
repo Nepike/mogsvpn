@@ -142,6 +142,10 @@ class Exits(unittest.TestCase):
         # First reconciliation records the legacy panel's visibility for future default switches.
         before['exits']['main']['pinned_disabled'] = False
         self.add('de', DE)
+        current = vpn.load_runtime()
+        current['ssh_ports'].append(2223)
+        vpn.save_runtime(current)
+        before['ssh_ports'].append(2223)
         proxies.dispatch(vpn, args('undo'))
         self.assertEqual(self.runtime(), before)
         self.assertNotIn('exit-de', self.tags())
@@ -152,13 +156,22 @@ class Exits(unittest.TestCase):
     def test_failed_verification_restores_everything(self):
         before = self.snapshot()
         self.hosts = {'vless': [{'remark': 'before'}], 'exit-main': [{'remark': 'before'}]}
-        self.verified.side_effect = vpn.Failure('VLESS end-to-end test failed')
+        self.verified.side_effect = [vpn.Failure('VLESS end-to-end test failed'), {}]
         with self.assertRaises(vpn.Failure):
             self.add('de', DE)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.hosts['vless'], [{'remark': 'before'}])
         self.assertEqual(self.events[-3:], ['firewall', 'isp-vpn-egress', 'isp-vpn-marzban'])
         self.assertEqual(vpn.load(vpn.STATE / 'proxy-change.json')['status'], 'failed-restored')
+
+    def test_unverified_recovery_can_be_retried(self):
+        self.verified.side_effect = [vpn.Failure('candidate failed'), vpn.Failure('gateway still down'), {}]
+        with self.assertRaisesRegex(vpn.Failure, 'gateway still down'):
+            self.add('de', DE)
+        journal = vpn.STATE / 'proxy-change.json'
+        self.assertEqual(vpn.load(journal)['status'], 'pending')
+        proxies.proxy_undo(vpn)
+        self.assertEqual(vpn.load(journal)['status'], 'undone')
 
     def test_removed_port_is_never_given_to_another_exit(self):
         self.add('de', DE)
@@ -369,7 +382,14 @@ class Verify(unittest.TestCase):
             vpn.verify(self.runtime, required=set())
         self.assertIn('"de" shows IP 203.0.113.7', str(raised.exception))
 
-    def test_unreachable_exit(self):
+    def test_wrong_ip_before_optional_route_timeout(self):
+        self.answers[None] = '192.0.2.222'
+        pinned = 'socks5h://127.0.0.1:%s' % self.runtime['exits']['main']['socks']
+        self.answers[pinned] = None
+        with self.assertRaisesRegex(vpn.Failure, 'shows IP'):
+            vpn.verify(self.runtime, required={'de'})
+
+    def test_optional_exit_can_be_unreachable(self):
         self.answers[self.de_url()] = None
         self.assertEqual(vpn.verify(self.runtime, required=set())['exits']['de'], 'unreachable')
         with self.assertRaises(vpn.Failure):

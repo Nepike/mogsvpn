@@ -77,6 +77,15 @@ ssh -N -o ExitOnForwardFailure=yes -p 22 -L 127.0.0.1:18384:/home/ubuntu/.local/
 
 ### Claude Code для проектов
 
+На чистой Ubuntu установите зависимости командой `sudo apt install acl tmux`. Для системной установки Claude Code подключите подписанный apt-репозиторий Anthropic по инструкции **Install with Linux package managers → apt**, сверьте отпечаток ключа и установите пакет `claude-code`. Если пакет установил CLI в `/usr/bin/claude`, выполните `test -x /usr/bin/claude && sudo ln -s /usr/bin/claude /usr/local/bin/claude` только при отсутствии локального CLI. Проверьте `/usr/local/bin/claude --version`. [Инструкция Anthropic](https://code.claude.com/docs/en/setup#install-with-linux-package-managers)
+
+Если задан собственный `WORKSPACE_PROJECTS`, передайте установщику фактический источник тома Syncthing. В каталоге Compose выполните:
+
+```bash
+projects=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/projects"}}{{.Source}}{{end}}{{end}}' "$(docker compose ps -q syncthing)")
+test -n "$projects" && sudo bash setup-agent.sh "$(id -un)" "$projects"
+```
+
 На сервере с установленными `tmux`, `setfacl` и CLI в `/usr/local/bin/claude` выполните из этого каталога `sudo bash setup-agent.sh "$(id -un)"` под владельцем рабочей папки. Скрипт создаёт пользователя claude с отдельным домашним каталогом, назначает файловые ACL на существующие файлы и каталоги и наследуемые ACL для новых. Проверяет запись и удаление между пользователями. Системные права администратора агенту не требуются.
 
 Создайте папку проекта в Windows и дождитесь синхронизации. По SSH запустите `claude-project "мой-проект"`. При первом входе пройдите авторизацию самого Claude. Для каждого каталога команда создаёт свой терминал tmux; повторный запуск подключает к живому терминалу. Отсоединиться: Ctrl+B, отпустить, затем D. Завершение Claude или перезагрузка VPS закрывает терминал. Команда `claude-project "мой-проект" --resume` при отсутствии живой сессии откроет выбор сохранённого разговора. Настройки и история агента хранятся в /home/claude, файлы проектов синхронизируются с Windows. Один агент имеет доступ ко всему дереву проектов.

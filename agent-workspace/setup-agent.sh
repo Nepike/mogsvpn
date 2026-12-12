@@ -1,9 +1,10 @@
 #!/bin/bash
 set -euo pipefail
-[[ $EUID == 0 && $# == 1 ]] || { echo 'Usage: sudo bash setup-agent.sh WORKSPACE_OWNER' >&2; exit 2; }
+[[ $EUID == 0 && $# -ge 1 && $# -le 2 ]] || { echo 'Usage: sudo bash setup-agent.sh WORKSPACE_OWNER [PROJECT_ROOT]' >&2; exit 2; }
 owner=$1
 account_home=$(getent passwd "$owner" | cut -d: -f6)
-root=$account_home/claude-work
+root=${2:-$account_home/claude-work}
+[[ $root != / && $root != "$account_home" ]]
 [[ $(id -u "$owner") != 0 && $owner != claude && $(realpath -e -- "$root") == "$root" && -d $root ]]
 for tool in setfacl tmux runuser; do command -v "$tool" >/dev/null; done
 test -x /usr/local/bin/claude

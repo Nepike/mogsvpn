@@ -22,8 +22,11 @@ stage=$(mktemp -d)
 container=$(docker create "$image")
 trap 'docker rm "$container" >/dev/null; rm -f "$stage/tailscale" "$stage/tailscaled"; rmdir "$stage"' EXIT
 install -d /usr/local/lib/workspace-ts
+restart_needed=false
 for binary in tailscale tailscaled; do
     docker cp -L "$container:/usr/local/bin/$binary" "$stage/$binary"
+    cmp -s "$stage/$binary" "/usr/local/lib/workspace-ts/$binary" && continue
+    restart_needed=true
     install -m 755 "$stage/$binary" "/usr/local/lib/workspace-ts/$binary.next"
     mv -f "/usr/local/lib/workspace-ts/$binary.next" "/usr/local/lib/workspace-ts/$binary"
 done
@@ -40,6 +43,7 @@ cat >/etc/systemd/system/isp-vpn-guard.service.d/workspace-ts.conf <<'UNIT'
 Requires=workspacets.slice
 After=workspacets.slice
 UNIT
+old_unit=$(sha256sum /etc/systemd/system/workspace-tailscaled.service 2>/dev/null || true)
 cat >/etc/systemd/system/workspace-tailscaled.service <<'UNIT'
 [Unit]
 Description=Workspace Tailscale
@@ -64,6 +68,7 @@ CapabilityBoundingSet=
 [Install]
 WantedBy=multi-user.target
 UNIT
+if [[ $(sha256sum /etc/systemd/system/workspace-tailscaled.service) != "$old_unit" ]]; then restart_needed=true; fi
 systemctl daemon-reload
 systemctl start workspacets.slice
 if ! cmp -s "$live" "$candidate"; then
@@ -77,5 +82,7 @@ if ! /usr/local/bin/isp-vpn firewall apply; then
     /usr/local/bin/isp-vpn firewall apply
     exit 1
 fi
-systemctl enable --now "$unit"
+systemctl enable "$unit"
+if "$restart_needed"; then systemctl restart "$unit"; else systemctl start "$unit"; fi
 /usr/local/lib/workspace-ts/tailscale --socket=/run/workspace-ts/t.sock up --hostname=vps-workspace --accept-dns=false --accept-routes=false --netfilter-mode=off
+/usr/local/lib/workspace-ts/tailscale --socket=/run/workspace-ts/t.sock serve status

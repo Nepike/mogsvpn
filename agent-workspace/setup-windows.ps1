@@ -116,7 +116,9 @@ if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
     }
 }
 
+$pendingSetup = Join-Path $state '.setup-pending'
 if (!(Test-Path -LiteralPath $configPath -PathType Leaf)) {
+    $null = New-Item -ItemType File -Path $pendingSetup -Force
     $previousNoDefault = $env:STNODEFAULTFOLDER
     try {
         $env:STNODEFAULTFOLDER = 'true'
@@ -126,6 +128,8 @@ if (!(Test-Path -LiteralPath $configPath -PathType Leaf)) {
         $env:STNODEFAULTFOLDER = $previousNoDefault
     }
 
+}
+if (Test-Path -LiteralPath $pendingSetup) {
     $config = [System.Xml.XmlDocument]::new()
     $config.PreserveWhitespace = $true
     $config.Load($configPath)
@@ -135,9 +139,20 @@ if (!(Test-Path -LiteralPath $configPath -PathType Leaf)) {
     $config.configuration.options.globalAnnounceEnabled = 'false'
     $config.configuration.options.announceLANAddresses = 'false'
     $config.configuration.options.relaysEnabled = 'false'
-    $config.Save($configPath)
+    $candidate = "$configPath.next"
+    $config.Save($candidate)
+    [IO.File]::Replace($candidate, $configPath, "$configPath.pre-setup")
+    Remove-Item -LiteralPath $pendingSetup
 }
 
+$saved = [xml]([IO.File]::ReadAllText($configPath))
+$options = $saved.configuration.options
+if (@($options.listenAddress).Count -ne 1 -or $options.listenAddress -ne 'tcp://127.0.0.1:22000') {
+    throw 'Review the existing Syncthing listen address before starting.'
+}
+foreach ($name in 'natEnabled', 'localAnnounceEnabled', 'globalAnnounceEnabled', 'relaysEnabled', 'announceLANAddresses') {
+    if ($options.$name -ne 'false') { throw "Review the existing Syncthing option $name before starting." }
+}
 if (!$task) {
     $action = New-ScheduledTaskAction -Execute $exe -Argument ('serve --home "' + $state + '" --no-browser --no-console') -WorkingDirectory $app
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity
