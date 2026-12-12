@@ -53,8 +53,27 @@ if (Test-Path -LiteralPath $ignoreFile) {
     }
     $ignore = [IO.File]::ReadAllText($ignoreFile)
 }
-if ($ignore -notmatch '^/\.setup(?:\r?\n|$)') {
-    [IO.File]::WriteAllText($ignoreFile, ("/.setup`n" + $ignore), [Text.UTF8Encoding]::new($false))
+$shared = Join-Path $projectPath 'sync-ignore.txt'
+if (!(Test-Path -LiteralPath $shared)) {
+    [IO.File]::Open($shared, [IO.FileMode]::CreateNew).Dispose()
+} elseif ((Get-Item -LiteralPath $shared -Force).Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory)) {
+    throw 'sync-ignore.txt must be a regular file.'
+}
+$updated = $ignore
+if ($updated -notmatch '^/\.setup(?:\r?\n|$)') { $updated = "/.setup`n" + $updated }
+if (($updated -split '\r?\n') -cnotcontains '#include sync-ignore.txt') {
+    $updated = $updated.TrimEnd("`r", "`n") + "`n#include sync-ignore.txt`n"
+}
+if ($updated -cne $ignore) {
+    # Syncthing can mark .stignore hidden. Open the existing file without FileMode.Create.
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($updated)
+    $stream = [IO.File]::Open($ignoreFile, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    try {
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.SetLength($bytes.Length)
+    } finally {
+        $stream.Dispose()
+    }
 }
 
 foreach ($directory in @($setup, $app, $state)) {

@@ -190,6 +190,7 @@ def upgrade(vpn, args=None):
     # Prepare and validate everything before the running service is touched.
     runtime = migrate_exits(vpn, vpn.normalize(json.loads(originals['runtime.json'])))
     vpn.adopt_labels(runtime, old_hosts)   # exit names edited in the panel stay
+    vpn.capture_profile_visibility(runtime, old_hosts, runtime['default'])
     default = vpn.default_exit(runtime)
     core = None
     if pinned:

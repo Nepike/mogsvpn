@@ -55,11 +55,21 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 ignore = root / ".stignore"
+shared = root / "sync-ignore.txt"
+if shared.is_symlink() or (shared.exists() and not shared.is_file()):
+    sys.exit("sync-ignore.txt must be a regular file.")
 if root.is_symlink() or ignore.is_symlink():
     sys.exit("The project root and .stignore must not be symbolic links.")
 current = ignore.read_text(encoding="utf-8-sig") if ignore.exists() else ""
-if current.splitlines()[:1] != ["/.setup"]:
-    ignore.write_text("/.setup\n" + current, encoding="utf-8")
+with shared.open("ab"):
+    pass
+updated = current
+if updated.splitlines()[:1] != ["/.setup"]:
+    updated = "/.setup\n" + updated
+if "#include sync-ignore.txt" not in updated.splitlines():
+    updated = updated.rstrip("\n") + "\n#include sync-ignore.txt\n"
+if updated != current:
+    ignore.write_text(updated, encoding="utf-8")
 PY
 docker compose pull
 

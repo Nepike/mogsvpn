@@ -139,6 +139,8 @@ class Exits(unittest.TestCase):
 
     def test_undo_restores_the_previous_state(self):
         before = self.runtime()
+        # First reconciliation records the legacy panel's visibility for future default switches.
+        before['exits']['main']['pinned_disabled'] = False
         self.add('de', DE)
         proxies.dispatch(vpn, args('undo'))
         self.assertEqual(self.runtime(), before)
@@ -203,11 +205,24 @@ class Exits(unittest.TestCase):
         proxies.dispatch(vpn, args('remove', 'main'))
         self.assertEqual(sorted(self.runtime()['exits']), ['de'])
 
+    def test_default_profile_roundtrip(self):
+        self.add('de', DE)
+        for selected, visible, hidden in [('de', 'main', 'de'), ('main', 'de', 'main')]:
+            proxies.dispatch(vpn, args('default', selected))
+            self.assertFalse(self.hosts['exit-' + visible][0]['is_disabled'])
+            self.assertTrue(self.hosts['exit-' + hidden][0]['is_disabled'])
+            self.assertEqual(self.hosts['vless'][0]['remark'], 'Main · ' + vpn.exit_label(self.runtime(), selected))
+        self.hosts['exit-de'][0]['is_disabled'] = True
+        proxies.dispatch(vpn, args('default', 'de'))
+        proxies.dispatch(vpn, args('undo'))
+        self.assertTrue(self.hosts['exit-de'][0]['is_disabled'])
+        self.assertTrue(self.hosts['exit-main'][0]['is_disabled'])
+
     def test_label_change_restarts_nothing(self):
         proxies.dispatch(vpn, args('set', 'main', label='RU home'))
         self.assertEqual(self.events, ['firewall'])
         self.assertEqual(self.hosts['exit-main'][0]['remark'], 'RU home')
-        self.assertEqual(self.hosts['vless'][0]['remark'], 'Personal ISP VPN')
+        self.assertEqual(self.hosts['vless'][0]['remark'], 'Main · RU home')
         with self.assertRaises(vpn.Failure):
             proxies.dispatch(vpn, args('set', 'main', label='{USERNAME}'))
 
@@ -218,7 +233,7 @@ class Exits(unittest.TestCase):
         self.hosts['vless'][0].update(remark='Могсим VPN', fingerprint='firefox')
         self.hosts['exit-main'][0].update(remark='US ISP', is_disabled=True, port=9999)
         self.add('de', DE)
-        self.assertEqual(self.hosts['vless'][0]['remark'], 'Могсим VPN')
+        self.assertEqual(self.hosts['vless'][0]['remark'], 'Main · US ISP')
         self.assertEqual(self.hosts['vless'][0]['fingerprint'], 'firefox')
         main = self.hosts['exit-main'][0]
         self.assertEqual((main['remark'], main['is_disabled'], main['port'], main['sni']),

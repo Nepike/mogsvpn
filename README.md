@@ -4,23 +4,90 @@
 
 ```text
 Клиент ─VLESS+REALITY (TCP/443)──▶ VPS: Xray ─▶ sing-box ─SOCKS5 (TCP + UDP)─▶ основной ISP-прокси ─▶ Интернет
-Клиент ─VLESS+REALITY (TCP/2083)─▶ VPS: Xray ─▶ sing-box ─SOCKS5 (TCP + UDP)─▶ ISP-прокси «de»      ─▶ Интернет
+Клиент ─VLESS+REALITY (TCP/2083)─▶ VPS: Xray ─▶ sing-box ─SOCKS5 (TCP + UDP)─▶ ISP-прокси «jp»      ─▶ Интернет
 ```
+
+Основной выход публикуется один раз на TCP 443 как `Main · <метка>`. Команда `sudo isp-vpn proxy default ИМЯ` переключает этот профиль, сервер и DNS. После обновления подписки остальные страны видны на своих портах. [Управление выходами](isp-vpn/README.md#несколько-isp-прокси-страны).
+
+## Шпаргалка на каждый день
+
+### Windows · подключение и файлы
+
+| Что нужно | Где открыть или что выполнить |
+| --- | --- |
+| Подключиться к VPS | В PowerShell: `ssh -p 2222 ПОЛЬЗОВАТЕЛЬ@ДОМЕН`. Для другой установки подставьте её SSH-порт. |
+| Начать проект | Создайте подпапку в `C:\CLAUDE-VPS` и дождитесь статуса «Синхронизировано» в [локальной панели Syncthing](http://127.0.0.1:8384/). На сервере она появится в `~/claude-work` владельца. |
+| Исключить папку из обмена | Отредактируйте `C:\CLAUDE-VPS\sync-ignore.txt`, по одному правилу на строку. Например, `node_modules` действует на любой глубине, а `/черновики` — только в корне. |
+| Узнать, какие узлы онлайн | `tailscale status` |
+| Проверить путь до рабочего VPS | `tailscale ping vps-workspace`. Ответ с IP и портом пира означает прямое соединение; `via DERP(...)` означает ретрансляцию. |
+| Открыть Firefox | Откройте в браузере полную HTTPS-ссылку из Tailscale Serve и добавьте в закладки. Как получить ссылку, логин и пароль — в [руководстве по Firefox](agent-workspace/README.md#как-открыть-firefox). |
+
+### На VPS · Claude Code
+
+| Что нужно | Команда или клавиши |
+| --- | --- |
+| Посмотреть проекты после входа по SSH | `ls -1d ~/claude-work/*/` |
+| Открыть проект или вернуться в работающий терминал | `claude-project "мой-проект"` из любого каталога. Команда запускает Claude от пользователя `claude`. |
+| Отсоединиться, оставив задачу работать | В терминале Claude нажмите **Ctrl+B**, отпустите, затем **D**. После нового входа по SSH повторите команду запуска проекта. |
+| Выбрать старый разговор после выхода из Claude или перезагрузки VPS | `claude-project "мой-проект" --resume`. При живой сессии команда снова откроет её. |
+| Посмотреть использование контекста | Внутри Claude введите `/context`. Список доступных команд показывает `/help`. |
+| Посмотреть все живые проектные сессии | `sudo -H -u claude tmux -L claude-projects list-sessions` |
+
+### На VPS · VPN и смена страны
+
+| Что нужно | Команда |
+| --- | --- |
+| Посмотреть выходы, порты и текущий основной выход (звёздочка) | `sudo isp-vpn proxy list` |
+| Проверить состояние VPN и фактический IPv4 хоста | `sudo isp-vpn status` и `curl -4fsS https://api.ipify.org; echo` |
+| Проверить работоспособность шлюза и подписки | `sudo isp-vpn check` |
+| Сделать Японию основной; вернуть США | `sudo isp-vpn proxy default jp` или `sudo isp-vpn proxy default main`. Это имена текущей установки. Переключаются выход VPS, Firefox и Main на TCP 443. После смены обновите подписку в Throne. |
+| Проверить новые реквизиты, затем заменить прокси США | Сначала `sudo isp-vpn proxy test --file /root/new-main.txt`, затем `sudo isp-vpn proxy set main --file /root/new-main.txt`. Файл с реквизитами должен быть доступен только root. |
+| Отменить последнее изменение выходов | `sudo isp-vpn proxy undo` |
+
+Добавление стран и пользователей, получение ссылки подписки, UDP, Telegram и обновление VPN собраны в [полной шпаргалке ISP VPN](isp-vpn/README.md#шпаргалка).
+
+### На VPS · диагностика сервера
+
+| Что нужно | Команда |
+| --- | --- |
+| Проверить свободную память, swap и диск | `free -h` и `df -h /` |
+| Посмотреть контейнеры и их состояние | `docker ps --format 'table {{.Names}}\t{{.Status}}'` |
+| Проверить шлюз и защиту от прямого выхода | `systemctl is-active isp-vpn-egress isp-vpn-guard` |
+| Проверить Tailscale и локальные слушатели рабочих сервисов | `systemctl is-active workspace-tailscaled workspace-firefox.socket workspace-sync.socket` |
+| Посмотреть последние события шлюза и Tailscale после загрузки | `sudo journalctl -b -u isp-vpn-egress -u workspace-tailscaled -n 60 --no-pager` |
+| Получить приватный адрес Firefox и порт Syncthing | `sudo /usr/local/lib/workspace-ts/tailscale --socket=/run/workspace-ts/t.sock serve status` |
 
 ## Маршруты Windows и VPS
 
 [Полная схема трафика, DNS и исключения](TRAFFIC.md).
 
 ```mermaid
-flowchart LR
-    Apps[Приложения Windows] --> Throne --> VPN[Выбранный VPN] --> Net[Интернет]
-    Browser[Браузер Windows] -->|HTTPS 443| TS[Официальный Tailscale]
-    Sync[Syncthing Windows] -->|TCP 22000| TS
-    TS -->|WireGuard UDP| VPS[workspace-tailscaled]
-    TS -. DERP при недоступности прямого пути .-> VPS
-    VPS -->|Serve и локальный сокет| Firefox[Firefox в Docker]
-    VPS -->|Serve и локальный TCP| Files[Syncthing в Docker]
-    Firefox --> GW[Шлюз ISP] --> Net
+flowchart TB
+  subgraph PC["Windows · ваш компьютер"]
+    Apps["Chrome, Telegram и другие приложения"] --> T["Throne · TUN и Kill Switch"]
+    B["Вкладка удалённого Firefox"] -->|HTTPS · TCP 443| W["Официальный Tailscale"]
+    S["Syncthing · папки проектов"] -->|TCP 22000| W
+  end
+  T --> V["Выбранный VPN-сервер"] --> I["Интернет через этот профиль"]
+  W <-->|"Прямой WireGuard · UDP 41641 · около 125 мс"| TS
+  W <-.-> Relay["DERP · резерв при недоступном UDP"]
+  Relay <-.-> TS
+  subgraph VPS["Рабочий VPS · Ubuntu"]
+    TS["Системный Tailscale · Serve"]
+    TS -->|HTTPS → локальный сокет| F["Firefox в Docker"]
+    TS -->|TCP → локальный порт| SY["Syncthing в Docker"]
+    SY <--> P["~/claude-work · проекты"]
+    C["Claude Code в SSH-терминале"] <--> P
+    F --> GW["ISP-шлюз · sing-box и nftables"]
+    C --> GW
+  end
+  GW --> ISP["Основной ISP · сейчас США"] --> Sites["Сайты и API"]
+  classDef local fill:#e3f2fd,stroke:#80a8c9,color:#17364c;
+  classDef transport fill:#e5f5ee,stroke:#78a992,color:#163e2c;
+  classDef remote fill:#fff4dd,stroke:#c7a057,color:#513e20;
+  class Apps,T,B,S,W local;
+  class TS,Relay,V,GW,ISP transport;
+  class F,SY,P,C remote;
 ```
 
 ## Возможности

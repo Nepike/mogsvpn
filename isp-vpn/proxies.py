@@ -153,7 +153,10 @@ def apply_change(vpn, new, required=frozenset(), journal=True, renamed=None, kee
     tags = {'exit-' + new_name: 'exit-' + old_name for new_name, old_name in renamed.items()}
     fresh = {'exit-' + name for name in new['exits'] if name not in old_names and name not in renamed}
     vpn.adopt_labels(new, old_hosts, tags, keep=set(keep_labels) | {x[5:] for x in fresh})
-    record = {'status': 'pending', 'old_runtime': json.loads(originals['runtime'])}
+    previous = vpn.normalize(json.loads(originals['runtime']))
+    vpn.capture_profile_visibility(previous, old_hosts, previous['default'])
+    vpn.capture_profile_visibility(new, old_hosts, previous['default'], renamed, fresh)
+    record = {'status': 'pending', 'old_runtime': previous}
     if journal:
         vpn.dump(journal_path, record)
     try:
@@ -242,7 +245,7 @@ def proxy_list(vpn):
     for row in rows:
         vpn.log('  '.join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
     client = config['client_udp']
-    vpn.log('* default exit: port 443 ("Personal ISP VPN"), server traffic and DNS go through "%s".'
+    vpn.log('* default exit: port 443 (Main), server traffic and DNS go through "%s".'
             % config['default'])
     vpn.log('Client UDP: %s%s.' % ('enabled' if client.get('enabled') else 'disabled (isp-vpn udp enable)',
                                    ', QUIC ' + ('allowed' if client.get('quic') else 'blocked')
@@ -352,8 +355,8 @@ def proxy_default(vpn, args):
     new = copy.deepcopy(config)
     new['default'] = args.name
     apply_change(vpn, new, required={args.name})
-    vpn.log('Default exit: "%s" (%s). Port 443, server traffic and DNS now use it; pinned exit '
-            'profiles are unchanged.' % (args.name, new['exits'][args.name]['expected_exit']))
+    vpn.log('Default exit: "%s" (%s). Refresh the subscription for Main on port 443 and the '
+            'other pinned profiles.' % (args.name, new['exits'][args.name]['expected_exit']))
 
 
 def proxy_test(vpn, args):

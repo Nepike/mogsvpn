@@ -1376,7 +1376,11 @@ print('ISP_ADMIN_CREATED')
         raise Failure("Could not create the panel administrator")
     token = api("POST", "/api/admin/token", {"username": args.admin_user, "password": password}, form=True)["access_token"]
     if RUNTIME.exists():
-        sync_hosts(token, load_runtime())
+        runtime = load_runtime()
+        current = api("GET", "/api/hosts", token=token)
+        capture_profile_visibility(runtime, current, runtime['default'])
+        save_runtime(runtime)
+        sync_hosts(token, runtime, current=current)
     else:
         hosts = api("GET", "/api/hosts", token=token)
         hosts['vless'] = subscription_hosts(args.domain)
@@ -1429,9 +1433,8 @@ def panel_host(current, tag, renamed=None, fresh=()):
 def managed_hosts(runtime, current=None, renamed=None, fresh=()):
     """Marzban Host Settings: one profile for port 443 and one per exit.
 
-    Only the connection fields (address, port, REALITY SNI, security) are enforced. What the panel
-    sets is kept: the on/off switch, fingerprint, mux/fragment options and the name of the port-443
-    profile. Exit profiles are named by their label, which follows panel renames (adopt_labels).
+    Port 443 follows the default exit. Its pinned profile is hidden until another exit is default.
+    Other host options and manually disabled pinned profiles survive reconciliation.
     `renamed` maps a new inbound tag to its previous tag; `fresh` tags start from defaults."""
     runtime = normalize(runtime)
     address = runtime.get('server_ip') or runtime['domain']
@@ -1446,8 +1449,24 @@ def managed_hosts(runtime, current=None, renamed=None, fresh=()):
         host.update(address=address, port=port, sni=REALITY_SNI, security='inbound_default')
         if label:
             host['remark'] = label
+            name = tag[5:]
+            host['is_disabled'] = name == runtime['default'] or runtime['exits'][name].get(
+                'pinned_disabled', host['is_disabled'])
+        else:
+            host.update(remark='Main · ' + exit_label(runtime, runtime['default']), is_disabled=False)
         hosts[tag] = [host]
     return hosts
+
+
+def capture_profile_visibility(runtime, hosts, previous_default, renamed=None, fresh=()):
+    """Remember the panel switch before hiding the current default's pinned profile."""
+    for name, item in runtime['exits'].items():
+        old_name = (renamed or {}).get(name, name)
+        if old_name == previous_default and 'pinned_disabled' in item:
+            continue
+        tag = 'exit-' + old_name
+        host = None if 'exit-' + name in fresh else panel_host(hosts, tag)
+        item['pinned_disabled'] = bool(host and host.get('is_disabled'))
 
 
 def adopt_labels(runtime, current, renamed=None, keep=()):

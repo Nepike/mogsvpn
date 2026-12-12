@@ -145,7 +145,7 @@ with patch.multiple(vpn, DATA=upgrade_data, STATE=upgrade_state, BASE=upgrade_ba
     hosts = vpn.api('GET', '/api/hosts', token=new_token)
     assert hosts['exit-main'][0]['port'] == 2053 and hosts['exit-main'][0]['remark'] == 'MAIN', hosts
     body = subscription()
-    assert body.count('vless://') == 2 and '@203.0.113.10:443' in body and '@203.0.113.10:2053' in body, body
+    assert body.count('vless://') == 1 and '@203.0.113.10:443' in body and '@203.0.113.10:2053' not in body, body
     service = vpn.load(upgrade_base / 'compose.json')['services']['marzban']
     assert service['environment']['XRAY_EXECUTABLE_PATH'] == vpn.XRAY_MOUNT + '/xray'
     assert '%s:%s:ro' % (pinned, vpn.XRAY_MOUNT) in service['volumes']
@@ -169,7 +169,7 @@ with patch.multiple(vpn, DATA=upgrade_data, STATE=upgrade_state, BASE=upgrade_ba
     restart('restart', 'isp-vpn-marzban')
     vpn.sync_hosts(new_token, runtime)
     body = subscription()
-    assert body.count('vless://') == 3 and '@203.0.113.10:2083' in body, body
+    assert body.count('vless://') == 2 and '@203.0.113.10:2083' in body, body
     assert urllib.parse.quote(vpn.flag('DE') + ' DE') in body, body
     tags = ['exit-de', 'exit-main', 'vless']
     assert sorted(vpn.api('GET', '/api/user/qatestuser', token=new_token)['inbounds']['vless']) == tags
@@ -186,10 +186,10 @@ with patch.multiple(vpn, DATA=upgrade_data, STATE=upgrade_state, BASE=upgrade_ba
     vpn.api('PUT', '/api/hosts', hosts, token=new_token)
     vpn.sync_hosts(new_token, runtime)
     hosts = vpn.api('GET', '/api/hosts', token=new_token)
-    assert hosts['vless'][0]['remark'] == 'Могсим VPN', hosts
+    assert hosts['vless'][0]['remark'] == 'Main · MAIN', hosts
     assert hosts['exit-de'][0]['is_disabled'] and hosts['exit-de'][0]['fingerprint'] == 'firefox', hosts
     body = subscription()
-    assert body.count('vless://') == 2 and urllib.parse.quote('Могсим VPN') in body and ':2083' not in body, body
+    assert body.count('vless://') == 1 and urllib.parse.quote('Main · MAIN') in body and ':2083' not in body, body
     # Rename de -> jp: same port, the panel settings move to the new inbound.
     current = vpn.api('GET', '/api/hosts', token=new_token)
     runtime['exits']['jp'] = runtime['exits'].pop('de')
@@ -202,7 +202,7 @@ with patch.multiple(vpn, DATA=upgrade_data, STATE=upgrade_state, BASE=upgrade_ba
     assert 'exit-jp' in vpn.api('GET', '/api/user/qatestuser', token=new_token)['inbounds']['vless']
     hosts['exit-jp'][0]['is_disabled'] = False
     vpn.api('PUT', '/api/hosts', hosts, token=new_token)
-    assert subscription().count('vless://') == 3
+    assert subscription().count('vless://') == 2
     runtime['exits']['de'] = runtime['exits'].pop('jp')
     vpn.save_runtime(runtime)
     # Removing an exit removes its inbound and profile; unknown Host Settings are never sent.
@@ -211,5 +211,5 @@ with patch.multiple(vpn, DATA=upgrade_data, STATE=upgrade_state, BASE=upgrade_ba
     vpn.dump(vpn.DATA / 'xray_config.json', vpn.apply_exits(vpn.load(vpn.DATA / 'xray_config.json'), runtime))
     restart('restart', 'isp-vpn-marzban')
     vpn.sync_hosts(new_token, runtime)
-    assert subscription().count('vless://') == 2
+    assert subscription().count('vless://') == 1
 print('PASS: exits on real Marzban: per-exit profiles, automatic access for existing and new users, removal')
